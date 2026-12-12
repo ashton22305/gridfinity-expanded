@@ -1,18 +1,31 @@
 # Gridfinity Expanded
 
-A React 19 + Vite 6 TypeScript application for designing connected Gridfinity bins and exporting printable STL parts.
+Design [Gridfinity](https://gridfinity.xyz/) bins in any shape, in your browser, and export them as printable STL files.
 
-The editor supports multiple explicitly selected bins, perimeter openings, full-height internal walls, editable printer-aware cuts, magnet recesses, and M3 recesses. The UI resolves cuts into printable parts, then a background worker builds trusted input into triangle soups used directly by both Babylon preview and STL export.
+**Try it: [gridfinityexpanded.ashtonsouth.me](https://gridfinityexpanded.ashtonsouth.me)**
 
-## Development
+![Two irregular bins in the shape editor, with the 3D preview alongside](./docs/images/app.png)
+
+- Paint bins cell by cell, including L-shapes, U-shapes, and rings.
+- Open up outer walls and draw internal dividers at any angle.
+- Split bins that are too big for your printer into parts that fit its bed.
+- Add magnet and M3 screw recesses.
+
+Everything runs locally. There is no server, and designs are not saved when you close the page.
+
+## Run it yourself
+
+You need Node.js 22.
 
 ```sh
 npm install
 npm run dev
 ```
 
-Required validation commands are documented in [`AGENTS.md`](./AGENTS.md).
+## Learn more
 
-## Geometry documentation
+- [How the app works](./docs/architecture.md): how a design becomes an STL, and where to find things in the code. Start here.
+- [How a bin is built](./docs/geometry.md): dimensions, coordinates, and the 3D modelling steps.
+- [Contributing](./CONTRIBUTING.md): commands, checks, and pull requests.
 
-[`docs/geometry-pipeline.md`](./docs/geometry-pipeline.md) is the canonical specification and architecture record. It documents the Gridfinity dimensions and sources, trusted-input contract, shape/wall/cut ownership, solid construction, direct preview, STL export, and printability gates.
+Released under the [MIT License](./LICENSE).

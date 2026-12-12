@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "classify:changes": "node scripts/classify-changes.mjs",
+    "check": "npm run lint && npm test && npm run build && npm run check:manifold && npm run test:e2e",
     "check:manifold": "esbuild scripts/check-manifold.ts --bundle --platform=node --format=esm --external:manifold-3d --outfile=node_modules/.cache/check-manifold.mjs --log-level=error && node node_modules/.cache/check-manifold.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test"
