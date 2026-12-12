@@ -4,5 +4,50 @@
   "rules": {
     "react/rules-of-hooks": "error",
     "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+  },
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [{
+            "group": ["**/lib/geometry/*", "./geometry/*", "manifold-3d"],
+            "message": "Geometry is slow and must run in src/workers/geometry.worker.ts, not on the main thread."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["src/lib/**"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [
+            {
+              "group": ["**/store", "**/components/**", "**/hooks/**", "**/workers/**", "react", "react-dom", "zustand", "@mantine/*", "@babylonjs/**"],
+              "message": "src/lib is plain domain logic and must not depend on the UI or the store."
+            },
+            {
+              "group": ["./geometry/*", "../geometry/*", "manifold-3d"],
+              "message": "Geometry is slow and must run in src/workers/geometry.worker.ts, not on the main thread."
+            }
+          ]
+        }]
+      }
+    },
+    {
+      "files": ["src/lib/geometry/**"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [{
+            "group": ["../**", "!../types", "!../gridfinitySpec", "react", "zustand"],
+            "message": "Geometry turns BinParameters into solids. It may only use ../types and ../gridfinitySpec; cuts, printers, and file names are decided elsewhere."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["src/workers/**"],
+      "rules": { "no-restricted-imports": "off" }
+    }
+  ]
 }
