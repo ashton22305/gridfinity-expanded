@@ -47,16 +47,18 @@ Nothing should flip the data again. The viewer only tips the model over, because
 
 This is the hardest part of the code. The goal is the shape a ball would carve by rolling around the bottom of the cavity.
 
-`roundedCavity` first rounds the cavity's inward-pointing corners. It then shrinks the outline by the fillet radius. This smaller outline, called the **seed**, is the area the ball's centre can reach. Internal walls may divide it into several regions, and each one is built separately.
+`roundedCavity` first rounds every corner of material that points into the cavity, such as the inner corner of an L-shaped bin or the end of a divider. `roundInsideCorners` does this by adding an arc at each corner. The arc uses the fillet radius where it fits, and shrinks where an edge is short, so it never takes more than half of any edge. A 1.2 mm divider therefore gets a rounded end of radius 0.6 mm and keeps its drawn length.
+
+It then shrinks the outline by the fillet radius. This smaller outline, called the **seed**, is the area the ball's centre can reach. Internal walls may divide it into several regions, and each one is built separately.
 
 For each region, `sweptRegionMesh` builds the surface directly:
 
 1. Grow the seed back by the radius to get the **wall** outline.
 2. Match each point on the wall to the nearest point on the seed.
-3. Join each pair with a quarter circle, from the floor up to the wall.
+3. Join each pair with a quarter circle, from the floor up to the wall. Around a corner of the bin, many wall points share one seed point. Around the end of a divider it's the reverse: one wall point faces a whole arc of the seed, so `fanBetween` adds a quarter circle for each seed point on that arc.
 4. Continue straight up, then close the top and bottom.
 
-**Why not let Manifold do it?** It can, with an operation called a Minkowski sum, but that is slow. We still use it (`sphericalSweep`) when a region has a waist so narrow that neighbouring wall points match up with distant parts of the seed. Joining those would bridge the gap.
+**Why not let Manifold do it?** It can, with an operation called a Minkowski sum, but that is slow. We still use it (`sphericalSweep`) for a region where neighbouring wall points match up with distant parts of the seed, and there is no fan to explain it. This happens when a gap is narrower than the ball, such as a divider that ends just short of the side of the bin. Joining those points would bridge the gap. `npm run check:manifold` fails if any other example takes this path.
 
 **Why not assemble it from simpler shapes?** We tried. Pieces that nearly touch along a curve leave tiny flat steps in the fillet once coordinates are rounded. Loose tolerances caused the same problem. A single mesh has no seams, so it avoids this.
 

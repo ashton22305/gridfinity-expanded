@@ -18,6 +18,8 @@ const BASE = GRIDFINITY_SPEC.baseProfile;
 const FILLET_SEGMENTS = 32;
 /** Collapses sub-micron boolean slivers; far below visible or sliceable size. */
 const SLIVER_EPSILON = 1e-3;
+/** Far below the 1-micron output weld, so it never shows in the result. */
+const EDGE_OVERLAP = 1e-4;
 type Polygon = [number, number][];
 
 function roundedRect(
@@ -109,19 +111,117 @@ function cellFootprint(wasm: ManifoldToplevel, cells: Cell[]): CrossSection {
       .translate([cell.x * PITCH, cell.y * PITCH])));
 }
 
-function closeReentrantCorners(
+function signedArea(polygon: Polygon): number {
+  return polygon.reduce((area, point, index) => {
+    const next = polygon[(index + 1) % polygon.length];
+    return area + point[0] * next[1] - point[1] * next[0];
+  }, 0) / 2;
+}
+
+/**
+ * The sliver of material between a corner and a rounding arc: the area to
+ * add to `shape` so the corner becomes an arc tangent to both of its edges.
+ * The arc uses `radius` where the edges allow, and is smaller where an edge
+ * is short, such as the end of a thin divider: each corner may only use
+ * half of each neighbouring edge, so two corners never overlap or eat
+ * through the material between them.
+ */
+function cornerFill(
+  previous: [number, number],
+  corner: [number, number],
+  next: [number, number],
+  radius: number,
+): Polygon | null {
+  const inX = corner[0] - previous[0];
+  const inY = corner[1] - previous[1];
+  const outX = next[0] - corner[0];
+  const outY = next[1] - corner[1];
+  const inLength = Math.hypot(inX, inY);
+  const outLength = Math.hypot(outX, outY);
+  // How far the outline turns at this corner: 90 degrees for a square corner.
+  const turn = Math.atan2(
+    Math.abs(inX * outY - inY * outX),
+    inX * outX + inY * outY,
+  );
+  const tangentLength = Math.min(
+    radius * Math.tan(turn / 2),
+    inLength / 2,
+    outLength / 2,
+  );
+  if (tangentLength < 1e-6) return null;
+  const arcRadius = tangentLength / Math.tan(turn / 2);
+
+  const inUnit = [inX / inLength, inY / inLength];
+  const outUnit = [outX / outLength, outY / outLength];
+  const start: [number, number] = [
+    corner[0] - inUnit[0] * tangentLength,
+    corner[1] - inUnit[1] * tangentLength,
+  ];
+  const end: [number, number] = [
+    corner[0] + outUnit[0] * tangentLength,
+    corner[1] + outUnit[1] * tangentLength,
+  ];
+  // The corner turns clockwise, so the arc's centre is to the right of the
+  // incoming edge, outside the shape.
+  const centre = [start[0] + inUnit[1] * arcRadius, start[1] - inUnit[0] * arcRadius];
+  const startAngle = Math.atan2(start[1] - centre[1], start[0] - centre[0]);
+  const segments = Math.max(1, Math.ceil(turn / (2 * Math.PI) * FILLET_SEGMENTS));
+  // The arc's end points lie on the shape's edges, but rounding can place
+  // them a hair outside, leaving a sliver of material along the edge. Nudge
+  // them into the shape so the fill overlaps it; the overlap merges away.
+  const fill: Polygon = [
+    corner,
+    [start[0] - inUnit[1] * EDGE_OVERLAP, start[1] + inUnit[0] * EDGE_OVERLAP],
+  ];
+  for (let step = 1; step < segments; step++) {
+    const angle = startAngle - turn * step / segments;
+    fill.push([centre[0] + Math.cos(angle) * arcRadius, centre[1] + Math.sin(angle) * arcRadius]);
+  }
+  fill.push([end[0] - outUnit[1] * EDGE_OVERLAP, end[1] + outUnit[0] * EDGE_OVERLAP]);
+  return signedArea(fill) < 0 ? fill.reverse() : fill;
+}
+
+/**
+ * Round every inside corner of the cavity outline, where it turns clockwise,
+ * by adding a small fill of area. This rounds the material that pokes into
+ * the cavity, such as the inner corner of an L-shaped bin or the end of a
+ * divider, without ever removing more than half of any edge.
+ */
+function roundInsideCorners(
+  wasm: ManifoldToplevel,
+  shape: CrossSection,
+  radius: number,
+): CrossSection {
+  const fills: Polygon[] = [];
+  for (const polygon of shape.toPolygons()) {
+    polygon.forEach((corner, index) => {
+      const previous = polygon[(index + polygon.length - 1) % polygon.length];
+      const next = polygon[(index + 1) % polygon.length];
+      const turnsClockwise = (corner[0] - previous[0]) * (next[1] - corner[1]) -
+        (corner[1] - previous[1]) * (next[0] - corner[0]) < -1e-9;
+      const fill = turnsClockwise ? cornerFill(previous, corner, next, radius) : null;
+      if (fill) fills.push(fill);
+    });
+  }
+  if (fills.length === 0) return shape;
+  return shape.add(new wasm.CrossSection(fills, 'Positive'));
+}
+
+/**
+ * Round the inside corners of the bin's outline, such as the notch of an
+ * L-shape, by growing and shrinking each corner region by `radius`. Only
+ * suitable for outlines without thin parts: anything narrower than twice
+ * the radius near a corner is filled in. The cavity uses
+ * roundInsideCorners instead, because its dividers are thin.
+ */
+function closeOutlineNotches(
   wasm: ManifoldToplevel,
   footprint: CrossSection,
   radius: number,
-  includeHoleCorners = true,
 ): CrossSection {
   return wasm.CrossSection.union(footprint.decompose().map((region) => {
     const corners = region.toPolygons().flatMap((polygon) => {
-      const signedArea = polygon.reduce((area, point, index) => {
-        const next = polygon[(index + 1) % polygon.length];
-        return area + point[0] * next[1] - point[1] * next[0];
-      }, 0);
-      if (!includeHoleCorners && signedArea < 0) return [];
+      if (signedArea(polygon) < 0) return [];
       return polygon.filter((point, index) => {
         const previous = polygon[(index + polygon.length - 1) % polygon.length];
         const next = polygon[(index + 1) % polygon.length];
@@ -151,7 +251,7 @@ function outerFootprint(
       2,
     )
     .offset(GRIDFINITY_SPEC.outerCornerRadius, 'Round', 2, FILLET_SEGMENTS);
-  return closeReentrantCorners(wasm, footprint, GRIDFINITY_SPEC.outerCornerRadius, false);
+  return closeOutlineNotches(wasm, footprint, GRIDFINITY_SPEC.outerCornerRadius);
 }
 
 function openingChannel(wasm: ManifoldToplevel, edge: Edge): CrossSection {
@@ -205,15 +305,22 @@ function cavityFootprint(
 /** Latitude steps of the floor fillet, matching a 32-segment sphere. */
 const FILLET_RINGS = FILLET_SEGMENTS / 4;
 
+interface ContourPoint {
+  point: [number, number];
+  contour: number;
+  /** Index of the segment the point lies on, from vertex `segment` to the next. */
+  segment: number;
+}
+
 /** Nearest point on any contour segment to the given point. */
 function nearestOnContours(
   contours: Polygon[],
   x: number,
   y: number,
-): [number, number] {
-  let best: [number, number] = contours[0][0];
+): ContourPoint {
+  let best: ContourPoint = { point: contours[0][0], contour: 0, segment: 0 };
   let bestDistance = Infinity;
-  for (const contour of contours) {
+  contours.forEach((contour, contourIndex) => {
     for (let index = 0; index < contour.length; index++) {
       const [ax, ay] = contour[index];
       const [bx, by] = contour[(index + 1) % contour.length];
@@ -228,11 +335,47 @@ function nearestOnContours(
       const distance = (x - px) * (x - px) + (y - py) * (y - py);
       if (distance < bestDistance) {
         bestDistance = distance;
-        best = [px, py];
+        best = { point: [px, py], contour: contourIndex, segment: index };
       }
     }
-  }
+  });
   return best;
+}
+
+/** How much farther than the fillet radius a fan's seed points may be from its pivot. */
+const FAN_TOLERANCE = 0.1;
+
+/**
+ * Where a wall corner points into the cavity, such as the rounded end of a
+ * divider, one wall point faces a whole arc of the seed, so neighbouring
+ * wall points can be paired with seed points far apart. Returns the wall
+ * point the arc pivots around and the seed points in between, or null when
+ * the jump is a genuine narrow waist in the seed.
+ */
+function fanBetween(
+  seedPolygons: Polygon[],
+  wall: Polygon,
+  from: number,
+  to: number,
+  start: ContourPoint,
+  end: ContourPoint,
+  radius: number,
+): { pivot: number; points: [number, number][] } | null {
+  if (start.contour !== end.contour) return null;
+  const seed = seedPolygons[start.contour];
+  const points: [number, number][] = [];
+  for (let index = start.segment; index !== end.segment; index = (index + 1) % seed.length) {
+    points.push(seed[(index + 1) % seed.length]);
+    if (points.length > seed.length / 2) return null;
+  }
+  const reach = radius * (1 + FAN_TOLERANCE);
+  for (const pivot of [from, to]) {
+    const [px, py] = wall[pivot];
+    if ([start.point, ...points, end.point].every(([x, y]) => Math.hypot(x - px, y - py) <= reach)) {
+      return { pivot, points };
+    }
+  }
+  return null;
 }
 
 /**
@@ -281,35 +424,55 @@ function sweptRegionMesh(
   for (const contour of wallPolygons) {
     if (contour.length < 3) continue;
     const projections = contour.map(([x, y]) => nearestOnContours(seedPolygons, x, y));
+    // Each fiber joins a wall vertex to a seed point. Usually there is one
+    // per wall vertex; a fan adds several for one wall vertex.
+    const fibers: { wall: number; seed: [number, number] }[] = [];
     for (let index = 0; index < contour.length; index++) {
       const next = (index + 1) % contour.length;
+      fibers.push({ wall: index, seed: projections[index].point });
       const wallStep = Math.hypot(
         contour[next][0] - contour[index][0],
         contour[next][1] - contour[index][1],
       );
       const seedStep = Math.hypot(
-        projections[next][0] - projections[index][0],
-        projections[next][1] - projections[index][1],
+        projections[next].point[0] - projections[index].point[0],
+        projections[next].point[1] - projections[index].point[1],
       );
-      // Concave trims stretch and skip projections by a few chord lengths;
-      // a genuine fiber discontinuity (a waist narrower than the sweep
-      // diameter) jumps by about the sweep diameter, so a radius-scaled
-      // threshold separates the two. Stitching across a discontinuity would
-      // bridge the waist.
-      if (seedStep > 2.5 * wallStep + radius / 2) return null;
+      // Concave trims stretch and skip projections by a few chord lengths.
+      // A bigger jump is either a fan around one wall vertex, which gets
+      // extra fibers, or a waist narrower than the sweep diameter, which
+      // stitching would bridge.
+      if (seedStep > 2.5 * wallStep + radius / 2) {
+        const fan = fanBetween(
+          seedPolygons, contour, index, next, projections[index], projections[next], radius,
+        );
+        if (!fan) return null;
+        for (const point of fan.points) fibers.push({ wall: fan.pivot, seed: point });
+      }
     }
 
-    // rings[k][i]: vertex at latitude k above wall vertex i; ring 0
-    // deduplicates fibers that collapse onto one region vertex, closing
-    // sphere-corner fans by index instead of by coincident vertices.
+    // rings[k][f]: vertex at latitude k on fiber f. Fibers that meet at one
+    // point share its vertex, closing fans by index instead of by
+    // coincident vertices: on ring 0 where several fibers reach one seed
+    // vertex (a corner of the bin), and on the top ring where several leave
+    // one wall vertex (a fan around a divider end).
     const rings: number[][] = [];
     const floorKeys = new Map<string, number>();
+    const wallRing = new Map<number, number>();
     for (let k = 0; k <= FILLET_RINGS; k++) {
       const phi = (k * Math.PI) / (2 * FILLET_RINGS);
       const scale = Math.sin(phi);
       const z = upperZ - radius * Math.cos(phi);
-      rings.push(contour.map(([x, y], index) => {
-        const [qx, qy] = projections[index];
+      rings.push(fibers.map(({ wall: wallIndex, seed: [qx, qy] }) => {
+        const [x, y] = contour[wallIndex];
+        if (k === FILLET_RINGS) {
+          let existing = wallRing.get(wallIndex);
+          if (existing === undefined) {
+            existing = addVertex(x, y, z);
+            wallRing.set(wallIndex, existing);
+          }
+          return existing;
+        }
         const vx = qx + (x - qx) * scale;
         const vy = qy + (y - qy) * scale;
         if (k > 0) return addVertex(vx, vy, z);
@@ -324,14 +487,16 @@ function sweptRegionMesh(
     }
     const top = contour.map(([x, y]) => addVertex(x, y, topZ));
 
-    for (let index = 0; index < contour.length; index++) {
-      const next = (index + 1) % contour.length;
+    for (let fiber = 0; fiber < fibers.length; fiber++) {
+      const next = (fiber + 1) % fibers.length;
       for (let k = 0; k < FILLET_RINGS; k++) {
-        emit(rings[k][index], rings[k][next], rings[k + 1][next]);
-        emit(rings[k][index], rings[k + 1][next], rings[k + 1][index]);
+        emit(rings[k][fiber], rings[k][next], rings[k + 1][next]);
+        emit(rings[k][fiber], rings[k + 1][next], rings[k + 1][fiber]);
       }
-      emit(rings[FILLET_RINGS][index], rings[FILLET_RINGS][next], top[next]);
-      emit(rings[FILLET_RINGS][index], top[next], top[index]);
+      const topHere = top[fibers[fiber].wall];
+      const topNext = top[fibers[next].wall];
+      emit(rings[FILLET_RINGS][fiber], rings[FILLET_RINGS][next], topNext);
+      emit(rings[FILLET_RINGS][fiber], topNext, topHere);
     }
 
     const floorContour: number[] = [];
@@ -402,10 +567,10 @@ function roundedCavity(
   }
 
   const upperZ = floorZ + radius;
-  const closedFootprint = closeReentrantCorners(wasm, footprint, radius);
-  const rawSeed = closedFootprint.offset(-radius, 'Round', 2, FILLET_SEGMENTS);
+  const roundedFootprint = roundInsideCorners(wasm, footprint, radius);
+  const rawSeed = roundedFootprint.offset(-radius, 'Round', 2, FILLET_SEGMENTS);
   const seed = rawSeed.simplify();
-  closedFootprint.delete();
+  roundedFootprint.delete();
   rawSeed.delete();
 
   const regions = seed.decompose();

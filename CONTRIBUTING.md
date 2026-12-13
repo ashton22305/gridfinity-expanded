@@ -24,6 +24,8 @@ New to the code? Read [How the app works](./docs/architecture.md) first.
 | `npm run check:manifold` | Printability: generates many bins and checks that each one is a closed, valid solid |
 | `npm run test:e2e` | The real app in a browser: editing, preview, caching, and export |
 
+The browser tests reuse a dev server that is already running on port 4173, even one from another checkout. Stop other dev servers first, or the tests will run against the wrong code.
+
 If lint rejects an import, the message says which boundary it crosses. The boundaries are defined in [`.oxlintrc.json`](./.oxlintrc.json).
 
 ## If you change the generated shape
