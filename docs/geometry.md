@@ -58,7 +58,7 @@ For each region, `sweptRegionMesh` builds the surface directly:
 3. Join each pair with a quarter circle, from the floor up to the wall. Around a corner of the bin, many wall points share one seed point. Around the end of a divider it's the reverse: one wall point faces a whole arc of the seed, so `fanBetween` adds a quarter circle for each seed point on that arc.
 4. Continue straight up, then close the top and bottom.
 
-**Why not let Manifold do it?** It can, with an operation called a Minkowski sum, but that is slow. We still use it (`sphericalSweep`) for a region where neighbouring wall points match up with distant parts of the seed, and there is no fan to explain it. This happens when a gap is narrower than the ball, such as a divider that ends just short of the side of the bin. Joining those points would bridge the gap. `npm run check:manifold` fails if any other example takes this path.
+**Why not let Manifold do it?** It can, with an operation called a Minkowski sum, but that is slow. We still use it (`sphericalSweep`) for a region where neighbouring wall points match up with distant parts of the seed, and there is no fan to explain it. This happens when a gap is narrower than the ball, such as a divider that ends just short of the side of the bin. Joining those points would bridge the gap. The printability tests fail if any other example takes this path.
 
 **Why not assemble it from simpler shapes?** We tried. Pieces that nearly touch along a curve leave tiny flat steps in the fillet once coordinates are rounded. Loose tolerances caused the same problem. A single mesh has no seams, so it avoids this.
 
@@ -74,4 +74,4 @@ The result is a plain list of triangles that share no points. This is what an ST
 
 Each bin's cells should be connected edge to edge. Holes in the middle are fine. The geometry code does not check this or anything else about its input, and it does not check its own output.
 
-Instead, `npm run check:manifold` builds a range of bins and tests each part for holes, overlapping or flat triangles, missing internal walls, and steps in the fillet. Run it after any change here.
+Instead, the printability tests in [`src/printability/`](../src/printability/) build a range of bins and test each part for holes, overlapping or flat triangles, missing internal walls, and steps in the fillet. Run `npm run test:printability` after any change here.

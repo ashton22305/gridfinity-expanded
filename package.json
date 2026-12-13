@@ -8,9 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "check": "npm run lint && npm test && npm run build && npm run check:manifold && npm run test:e2e",
-    "check:manifold": "esbuild scripts/check-manifold.ts --bundle --platform=node --format=esm --external:manifold-3d --outfile=node_modules/.cache/check-manifold.mjs --log-level=error && node node_modules/.cache/check-manifold.mjs",
+    "check": "npm run lint && npm test && npm run build && npm run test:e2e",
     "test": "vitest run",
+    "test:printability": "vitest run src/printability",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -28,7 +28,6 @@
     "@types/react-dom": "^19.2.3",
     "@playwright/test": "^1.55.0",
     "@vitejs/plugin-react": "^4.7.0",
-    "esbuild": "^0.25.12",
     "oxlint": "^1.71.0",
     "postcss": "^8.5.16",
     "postcss-preset-mantine": "^1.18.0",

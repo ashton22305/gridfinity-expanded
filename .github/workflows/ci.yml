@@ -30,14 +30,11 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Run unit tests
+      - name: Run unit and printability tests
         run: npm run test
 
       - name: Build
         run: npm run build
-
-      - name: Validate printability
-        run: npm run check:manifold
 
       - name: Install Chromium
         run: npx playwright install --with-deps chromium

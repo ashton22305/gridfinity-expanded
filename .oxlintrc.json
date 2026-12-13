@@ -46,7 +46,7 @@
       }
     },
     {
-      "files": ["src/workers/**"],
+      "files": ["src/workers/**", "src/printability/**"],
       "rules": { "no-restricted-imports": "off" }
     }
   ]
