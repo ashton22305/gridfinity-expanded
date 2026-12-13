@@ -1,15 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cutKey } from './lib/cuts';
 import type { Design } from './lib/types';
-import { DEFAULT_DESIGN, useAppStore } from './store';
+import { DEFAULT_DESIGN, MAX_GRID, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, useAppStore } from './store';
 
 function copyDesign(): Design {
   return structuredClone(DEFAULT_DESIGN);
 }
 
 beforeEach(() => {
-  useAppStore.setState({ design: copyDesign(), selectedBinId: 'bin-1' });
+  useAppStore.setState({ design: copyDesign(), selectedBinId: 'bin-1', gridCols: 7, gridRows: 7 });
 });
+
+function withBins(bins: Design['bins']) {
+  useAppStore.setState({ design: { ...copyDesign(), bins } });
+}
+
+const row = (count: number, y = 0) => Array.from({ length: count }, (_, x) => ({ x, y }));
+const verticalCut = (x: number, from: number, to: number) => ({ start: { x, y: from }, end: { x, y: to } });
+const wall = (x: number) => ({ start: { x, y: 5 }, end: { x, y: 30 }, width: 1.2 });
 
 describe('explicit design commands', () => {
   it('paints a user-selected new bin', () => {
@@ -156,5 +164,156 @@ describe('explicit design commands', () => {
     const cuts = useAppStore.getState().design.bins[0].cuts;
     expect(cuts.map(cutKey)).toContain(cutKey(existing));
     expect(cuts.length).toBeGreaterThan(1);
+  });
+});
+
+describe('removing cells', () => {
+  it('removes a cell from the selected bin and resets that bin', () => {
+    withBins([
+      { id: 'bin-1', cells: row(3), openings: [{ orientation: 'h', x: 0, y: 0 }], walls: [wall(10)], cuts: [] },
+    ]);
+    useAppStore.getState().removeSelectedCell({ x: 2, y: 0 });
+    expect(useAppStore.getState().design.bins).toEqual([
+      { id: 'bin-1', cells: row(2), openings: [], walls: [], cuts: [] },
+    ]);
+  });
+
+  it('ignores cells of other bins', () => {
+    withBins([
+      { id: 'bin-1', cells: row(2), openings: [], walls: [], cuts: [] },
+      { id: 'bin-2', cells: [{ x: 4, y: 0 }], openings: [], walls: [], cuts: [] },
+    ]);
+    useAppStore.getState().removeSelectedCell({ x: 4, y: 0 });
+    expect(useAppStore.getState().design.bins.map((bin) => bin.cells)).toEqual([row(2), [{ x: 4, y: 0 }]]);
+  });
+
+  it('deletes a bin when its last cell is removed', () => {
+    withBins([
+      { id: 'bin-1', cells: [{ x: 0, y: 0 }], openings: [], walls: [], cuts: [] },
+      { id: 'bin-2', cells: [{ x: 4, y: 0 }], openings: [], walls: [], cuts: [] },
+    ]);
+    useAppStore.getState().removeSelectedCell({ x: 0, y: 0 });
+    expect(useAppStore.getState().design.bins.map((bin) => bin.id)).toEqual(['bin-2']);
+  });
+});
+
+describe('walls', () => {
+  beforeEach(() => {
+    withBins([
+      { id: 'bin-1', cells: row(2), openings: [], walls: [wall(10)], cuts: [] },
+      { id: 'bin-2', cells: [{ x: 2, y: 0 }], openings: [], walls: [wall(100)], cuts: [] },
+    ]);
+  });
+
+  it('adds, updates, and removes walls of the selected bin only', () => {
+    const { addWall } = useAppStore.getState();
+    addWall(wall(20));
+    useAppStore.getState().updateWall(1, { width: 3 });
+    useAppStore.getState().removeWall(0);
+    const bins = useAppStore.getState().design.bins;
+    expect(bins[0].walls).toEqual([{ ...wall(20), width: 3 }]);
+    expect(bins[1].walls).toEqual([wall(100)]);
+  });
+
+  it('resets the selected bin\'s walls and the openings on its perimeter, including shared ones', () => {
+    const shared = { orientation: 'v' as const, x: 2, y: 0 };
+    const elsewhere = { orientation: 'h' as const, x: 2, y: 1 };
+    withBins([
+      { id: 'bin-1', cells: row(2), openings: [shared, { orientation: 'h', x: 0, y: 0 }], walls: [wall(10)], cuts: [] },
+      { id: 'bin-2', cells: [{ x: 2, y: 0 }], openings: [shared, elsewhere], walls: [wall(100)], cuts: [] },
+    ]);
+    useAppStore.getState().resetSelectedWalls();
+    const bins = useAppStore.getState().design.bins;
+    expect(bins[0]).toMatchObject({ openings: [], walls: [] });
+    expect(bins[1]).toMatchObject({ openings: [elsewhere], walls: [wall(100)] });
+  });
+
+  it('only opens perimeter edges', () => {
+    useAppStore.getState().toggleOpening({ orientation: 'v', x: 1, y: 0 });
+    expect(useAppStore.getState().design.bins[0].openings).toEqual([]);
+    useAppStore.getState().toggleOpening({ orientation: 'h', x: 1, y: 0 });
+    useAppStore.getState().toggleOpening({ orientation: 'h', x: 0, y: 0 });
+    expect(useAppStore.getState().design.bins[0].openings).toEqual([
+      { orientation: 'h', x: 0, y: 0 },
+      { orientation: 'h', x: 1, y: 0 },
+    ]);
+    useAppStore.getState().toggleOpening({ orientation: 'h', x: 1, y: 0 });
+    expect(useAppStore.getState().design.bins[0].openings).toEqual([{ orientation: 'h', x: 0, y: 0 }]);
+  });
+});
+
+describe('cuts', () => {
+  beforeEach(() => {
+    withBins([{ id: 'bin-1', cells: row(3), openings: [], walls: [], cuts: [verticalCut(1, 0, 1)] }]);
+  });
+
+  const cuts = () => useAppStore.getState().design.bins[0].cuts;
+
+  it('toggles a cut on and off', () => {
+    useAppStore.getState().toggleCut('bin-1', verticalCut(2, 1, 0));
+    expect(cuts()).toEqual([verticalCut(1, 0, 1), verticalCut(2, 0, 1)]);
+    useAppStore.getState().toggleCut('bin-1', verticalCut(2, 0, 1));
+    expect(cuts()).toEqual([verticalCut(1, 0, 1)]);
+  });
+
+  it('moves a cut to the next available line, stopping at the last one', () => {
+    useAppStore.getState().moveCut('bin-1', 0, 1);
+    expect(cuts()).toEqual([verticalCut(2, 0, 1)]);
+    useAppStore.getState().moveCut('bin-1', 0, 1);
+    expect(cuts()).toEqual([verticalCut(2, 0, 1)]);
+    useAppStore.getState().moveCut('bin-1', 0, -1);
+    expect(cuts()).toEqual([verticalCut(1, 0, 1)]);
+  });
+
+  it('snaps a partial cut to the nearest full line before moving it', () => {
+    withBins([{ id: 'bin-1', cells: [...row(3), ...row(3, 1)], openings: [], walls: [], cuts: [verticalCut(1, 0, 1)] }]);
+    useAppStore.getState().moveCut('bin-1', 0, 1);
+    expect(cuts()).toEqual([verticalCut(2, 0, 2)]);
+  });
+
+  it('ignores a cut index that does not exist', () => {
+    useAppStore.getState().moveCut('bin-1', 5, 1);
+    expect(cuts()).toEqual([verticalCut(1, 0, 1)]);
+  });
+
+  it('resets cuts to the ones the printer needs', () => {
+    useAppStore.getState().resetCuts('bin-1');
+    expect(cuts()).toEqual([]);
+  });
+
+  it('keeps cuts unchanged when every part already fits a new printer', () => {
+    const before = cuts();
+    useAppStore.getState().setPrinter({ name: 'Custom', bedWidth: 300, bedDepth: 300 });
+    expect(cuts()).toBe(before);
+  });
+});
+
+describe('settings and layout', () => {
+  it('updates the shared dimensions and fasteners', () => {
+    const state = useAppStore.getState();
+    state.setHeightUnits(5);
+    state.setPerimeterThickness(2);
+    state.setFilletRadius(1.4);
+    state.setFasteners({ magnets: true });
+    expect(useAppStore.getState().design).toMatchObject({
+      heightUnits: 5,
+      perimeterThickness: 2,
+      filletRadius: 1.4,
+      fasteners: { magnets: true, m3: false },
+    });
+  });
+
+  it('keeps the grid between the occupied cells and the maximum size', () => {
+    withBins([{ id: 'bin-1', cells: [{ x: 5, y: 2 }], openings: [], walls: [], cuts: [] }]);
+    useAppStore.getState().setGridSize(2, 1);
+    expect(useAppStore.getState()).toMatchObject({ gridCols: 6, gridRows: 4 });
+    useAppStore.getState().setGridSize(99, 10.6);
+    expect(useAppStore.getState()).toMatchObject({ gridCols: MAX_GRID, gridRows: 11 });
+  });
+
+  it('keeps panel widths within their limits', () => {
+    useAppStore.getState().setPanelWidth('sidebar', 10);
+    useAppStore.getState().setPanelWidth('settings', 5000);
+    expect(useAppStore.getState().panelWidths).toEqual({ sidebar: PANEL_MIN_WIDTH, settings: PANEL_MAX_WIDTH });
   });
 });
