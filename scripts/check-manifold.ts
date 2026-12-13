@@ -1,5 +1,6 @@
 /** Production-path manifold and serialized-STL printability gate. */
 import { buildBinParameters } from '../src/lib/binParameters';
+import { maximumOccupiedRow, mirrorMillimetrePoint } from '../src/lib/coordinates';
 import { trianglesToStl } from '../src/lib/export/stl';
 import { generateGeometry } from '../src/lib/geometry/gridfinity';
 import { initManifold } from '../src/lib/geometry/manifold';
@@ -10,7 +11,7 @@ import {
   gridfinityHeight,
   maximumFilletRadius,
 } from '../src/lib/gridfinitySpec';
-import type { BinDesign, Cell, Design, Edge, Wall } from '../src/lib/types';
+import type { BinDesign, Cell, Design, Edge, Point2, Wall } from '../src/lib/types';
 
 interface Report {
   triangles: number;
@@ -289,6 +290,10 @@ const cases: {
   value: Design;
   expectedParts?: number;
   expectsInteriorTop?: boolean;
+  /** Divider ends, in editor millimetres, that must reach the top of the bin. */
+  dividerEnds?: Point2[];
+  /** Allow the slow cavity method, which should only be needed for narrow gaps. */
+  allowsSlowPath?: boolean;
 }[] = [
   { name: '1x1 default', value: design([bin('bin-1', rectangle(1, 1))]) },
   { name: 'valid irregular', value: design([bin('bin-1', irregular)]) },
@@ -307,6 +312,27 @@ const cases: {
   { name: 'cross-shaped wall junction', value: design([bin('bin-1', rectangle(2, 2), {
     walls: [wall(5, 21, 79, 21), wall(42, 5, 42, 79, 2)],
   })]), expectsInteriorTop: true },
+  { name: 'divider with a free end', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(42, 0, 42, 60, 1.2)],
+  })]), dividerEnds: [{ x: 42, y: 60 }] },
+  { name: 'free-standing diagonal divider', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(15, 20, 65, 55, 1.2)],
+  })]), dividerEnds: [{ x: 15, y: 20 }, { x: 65, y: 55 }] },
+  { name: 'doorway between dividers', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(42, 0, 42, 36, 1.2), wall(42, 48, 42, 84, 1.2)],
+  })]), dividerEnds: [{ x: 42, y: 36 }, { x: 42, y: 48 }] },
+  { name: 'free divider ends, large fillet', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(20, 42, 64, 42, 1.2)],
+  })], { filletRadius: 5 }), dividerEnds: [{ x: 20, y: 42 }, { x: 64, y: 42 }] },
+  { name: 'thinnest free-standing divider', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(20, 42, 64, 42, 0.4)],
+  })]), dividerEnds: [{ x: 20, y: 42 }, { x: 64, y: 42 }] },
+  { name: 'free divider ends, largest fillet', value: design([bin('bin-1', rectangle(2, 2), {
+    walls: [wall(42, 0, 42, 27, 1.2), wall(42, 57, 42, 84, 1.2)],
+  })], { filletRadius: 8 }), dividerEnds: [{ x: 42, y: 27 }, { x: 42, y: 57 }] },
+  { name: 'divider end too close to the side', value: design([bin('bin-1', lShape, {
+    walls: [wall(10, 21, 35, 21, 1.2)],
+  })], { filletRadius: 5 }), dividerEnds: [{ x: 35, y: 21 }], allowsSlowPath: true },
   { name: 'magnet and M3 recesses', value: design([bin('bin-1', rectangle(2, 2))], {
     fasteners: { magnets: true, m3: true },
   }) },
@@ -332,10 +358,53 @@ const cases: {
 ];
 
 const wasm = await initManifold();
+
+// Count uses of the slow cavity method (a Minkowski sum). Manifold objects
+// share this prototype, not wasm.Manifold.prototype.
+let slowPathRuns = 0;
+const manifoldPrototype = Object.getPrototypeOf(wasm.Manifold.cube([1, 1, 1]));
+const minkowskiSum = manifoldPrototype.minkowskiSum;
+manifoldPrototype.minkowskiSum = function (...args: unknown[]) {
+  slowPathRuns++;
+  return minkowskiSum.apply(this, args);
+};
+
+/** Divider ends with no vertex on the bin's top face within 0.1 mm. */
+function missingDividerEnds(fixture: Design, triangles: Float32Array, ends: Point2[]): Point2[] {
+  const height = gridfinityHeight(fixture.heightUnits);
+  const row = maximumOccupiedRow(fixture);
+  return ends.filter((end) => {
+    const target = mirrorMillimetrePoint(end, row);
+    for (let index = 0; index < triangles.length; index += 3) {
+      if (Math.abs(triangles[index + 2] - height) < 1e-4 &&
+          Math.hypot(triangles[index] - target.x, triangles[index + 1] - target.y) < 0.1) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
 let failed = false;
 for (const fixture of cases) {
   try {
+    slowPathRuns = 0;
     const bins = generateGeometry(wasm, buildBinParameters(fixture.value));
+    if (slowPathRuns > 0 && !fixture.allowsSlowPath) {
+      failed = true;
+      console.log(`${fixture.name.padEnd(48)} ✗ used the slow cavity method ${slowPathRuns} time(s)`);
+    }
+    if (fixture.dividerEnds) {
+      const missing = missingDividerEnds(
+        fixture.value,
+        bins.flatMap((generated) => generated.pieces.map((piece) => piece.triangles))
+          .reduce((all, next) => Float32Array.from([...all, ...next])),
+        fixture.dividerEnds,
+      );
+      if (missing.length > 0) {
+        failed = true;
+        console.log(`${fixture.name.padEnd(48)} ✗ dividers stop short of ${missing.map((end) => `(${end.x}, ${end.y})`).join(', ')}`);
+      }
+    }
     const parts = bins.flatMap((generatedBin) => generatedBin.pieces);
     if (fixture.expectedParts !== undefined && parts.length !== fixture.expectedParts) {
       throw new Error(`expected ${fixture.expectedParts} parts, received ${parts.length}`);
