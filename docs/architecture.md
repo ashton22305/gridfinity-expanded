@@ -40,7 +40,7 @@ They are all in [`src/lib/types.ts`](../src/lib/types.ts).
 | `src/App.tsx` | Page layout, and the connection between the pieces |
 | `src/store.ts` | The current design, and every command that changes it |
 | `src/components/sidebar/` | The editors (left panel) and settings (right panel) |
-| `src/components/viewer/` | The 3D preview |
+| `src/components/viewer/` | The 3D preview. `scene.ts` sets up the Babylon.js scene, and `BabylonViewer.tsx` connects it to React |
 | `src/hooks/useBinGeometry.ts` | When to generate, and which results to ignore |
 | `src/workers/` | The background worker that runs the geometry code |
 | `src/lib/` | Logic that does not depend on the UI: cuts, drawing walls, printer fit, coordinates |

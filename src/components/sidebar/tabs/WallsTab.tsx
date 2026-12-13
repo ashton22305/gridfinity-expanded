@@ -122,9 +122,9 @@ export function WallsTab() {
   return (
     <Stack className="no-select" gap="sm">
       <Hint>
-        Click a perimeter—including an enclosed-hole perimeter—to toggle an opening.
-        Shared coincident edges update both adjacent bins. Drag inside the selected bin
-        to add a straight full-height wall.
+        Click an edge of a bin, including the edge of a hole, to open or close it. An
+        edge between two bins changes on both. Drag inside the selected bin to add a
+        straight full-height wall.
       </Hint>
       <EditorCanvas
         ref={svgRef}
@@ -267,7 +267,7 @@ function WallList({ walls, selected, onSelect }: WallListProps) {
           </Group>
         </Paper>
       ))}
-      <Hint>Each wall reaches the flat top rim; widths are configured independently.</Hint>
+      <Hint>Each wall runs the full height of the bin.</Hint>
     </Stack>
   );
 }

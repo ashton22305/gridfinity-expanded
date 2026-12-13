@@ -15,6 +15,8 @@ export interface GeometryState {
   error: string | null;
 }
 
+const GENERATION_FAILED = 'Geometry generation failed.';
+
 interface Job {
   revision: number;
   design: Design;
@@ -47,10 +49,7 @@ export function useBinGeometry(design: Design, holdGeneration = false): Geometry
   function start(job: Job) {
     runningRef.current = job;
     setState((current) => ({ ...current, generating: true, error: null }));
-    const request: GenerateGeometryRequest = {
-      revision: job.revision,
-      bins: buildBinParameters(job.design),
-    };
+    const request: GenerateGeometryRequest = { bins: buildBinParameters(job.design) };
     workerRef.current?.postMessage(request);
   }
 
@@ -75,10 +74,10 @@ export function useBinGeometry(design: Design, holdGeneration = false): Geometry
       if (response.ok) {
         finish({ bins: response.bins, design: runningRef.current?.design ?? null, error: null });
       } else {
-        finish({ error: 'Geometry generation failed.' });
+        finish({ error: GENERATION_FAILED });
       }
     };
-    worker.onerror = () => finish({ error: 'Geometry generation failed.' });
+    worker.onerror = () => finish({ error: GENERATION_FAILED });
     workerRef.current = worker;
     return () => {
       worker.terminate();
