@@ -1,6 +1,6 @@
 # How a bin is built
 
-This page follows one bin through [`src/lib/geometry/gridfinity.ts`](../src/lib/geometry/gridfinity.ts). The code uses [Manifold](https://github.com/elalish/manifold), a library that adds, subtracts, and intersects solid shapes. For how this fits into the app, see [How the app works](./architecture.md).
+This page follows one bin through the code in [`src/lib/geometry/`](../src/lib/geometry/). The code uses [Manifold](https://github.com/elalish/manifold), a library that adds, subtracts, and intersects solid shapes. For how this fits into the app, see [How the app works](./architecture.md).
 
 ## Dimensions
 
@@ -34,18 +34,18 @@ Nothing should flip the data again. The viewer only tips the model over, because
 
 ## Building the solid
 
-`buildBinSolid` makes the whole bin first:
+`buildBinSolid`, in `gridfinity.ts`, makes the whole bin first:
 
-1. **Base.** Make one stepped Gridfinity base and copy it under every cell.
-2. **Body.** Merge the cells into one outline, shrink it by the 0.25 clearance, round its corners, and extend it up to the bin's height.
-3. **Cavity.** Shrink the outline by the wall thickness, add the openings, and remove the internal walls. Turn the result into a solid with rounded lower edges and subtract it from the body.
-4. **Recesses.** Subtract the magnet and screw holes.
+1. **Base.** Make one stepped Gridfinity base and copy it under every cell (`body.ts`).
+2. **Body.** Merge the cells into one outline, shrink it by the 0.25 clearance, round its corners, and extend it up to the bin's height (`body.ts`).
+3. **Cavity.** Shrink the outline by the wall thickness, add the openings, and remove the internal walls (`cavityOutline.ts`). Turn the result into a solid with rounded lower edges (`cavity.ts`), and subtract it from the body.
+4. **Recesses.** Subtract the magnet and screw holes (`body.ts`).
 
 `generateGeometry` then slices the finished bin into parts. Cutting last means walls and fillets line up exactly across a cut.
 
 ## The rounded cavity
 
-This is the hardest part of the code. The goal is the shape a ball would carve by rolling around the bottom of the cavity.
+This is the hardest part of the code, in `cavity.ts` and `cavityOutline.ts`. The goal is the shape a ball would carve by rolling around the bottom of the cavity.
 
 `roundedCavity` first rounds every corner of material that points into the cavity, such as the inner corner of an L-shaped bin or the end of a divider. `roundInsideCorners` does this by adding an arc at each corner. The arc uses the fillet radius where it fits, and shrinks where an edge is short, so it never takes more than half of any edge. A 1.2 mm divider therefore gets a rounded end of radius 0.6 mm and keeps its drawn length.
 
