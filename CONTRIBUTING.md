@@ -19,10 +19,10 @@ New to the code? Read [How the app works](./docs/architecture.md) first.
 | Command | What it protects |
 | --- | --- |
 | `npm run lint` | Common mistakes, and the boundaries between parts of the code |
-| `npm test` | Editing rules, cutting, printer fit, coordinates, and STL files |
+| `npm test` | Editing rules, cutting, printer fit, coordinates, STL files, and printability |
 | `npm run build` | Types, and the production build |
-| `npm run check:manifold` | Printability: generates many bins and checks that each one is a closed, valid solid |
-| `npm run test:e2e` | The real app in a browser: editing, preview, caching, and export |
+| `npm run test:printability` | Just the printability tests: builds many bins and checks that each part is a closed, valid solid |
+| `npm run test:e2e` | The real app in a browser: editing, preview, and export |
 
 The browser tests reuse a dev server that is already running on port 4173, even one from another checkout. Stop other dev servers first, or the tests will run against the wrong code.
 
@@ -30,7 +30,7 @@ If lint rejects an import, the message says which boundary it crosses. The bound
 
 ## If you change the generated shape
 
-If the change covers a new kind of shape, add an example to the `cases` list in [`scripts/check-manifold.ts`](./scripts/check-manifold.ts).
+Run `npm run test:printability`. If the change covers a new kind of shape, add an example to the list in [`src/printability/designs.ts`](./src/printability/designs.ts).
 
 ## Pull requests
 

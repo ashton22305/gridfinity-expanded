@@ -41,12 +41,12 @@ They are all in [`src/lib/types.ts`](../src/lib/types.ts).
 | `src/store.ts` | The current design, and every command that changes it |
 | `src/components/sidebar/` | The editors (left panel) and settings (right panel) |
 | `src/components/viewer/` | The 3D preview |
-| `src/hooks/useBinGeometry.ts` | When to generate, what to reuse, and which results to ignore |
+| `src/hooks/useBinGeometry.ts` | When to generate, and which results to ignore |
 | `src/workers/` | The background worker that runs the geometry code |
 | `src/lib/` | Logic that does not depend on the UI: cuts, drawing walls, printer fit, coordinates |
 | `src/lib/geometry/` | The 3D modelling. Start at `gridfinity.ts`, which puts a bin together from `body.ts` and `cavity.ts` |
 | `src/lib/export/` | Naming and writing STL files |
-| `scripts/check-manifold.ts` | The printability check |
+| `src/printability/` | Tests that build example bins and check every part is printable |
 | `e2e/` | Browser tests |
 
 Styling comes from the [Mantine](https://mantine.dev/) theme in `src/theme.ts`. `src/index.css` handles page layout, and `src/components/sidebar/editor.css` styles the grid editors.
