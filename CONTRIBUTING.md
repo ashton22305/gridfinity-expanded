@@ -30,8 +30,6 @@ If lint rejects an import, the message says which boundary it crosses. The bound
 
 ## If you change the generated shape
 
-Bump `CACHE_KEY_VERSION` in [`src/lib/geometryCache.ts`](./src/lib/geometryCache.ts). Browsers keep generated bins between visits, so without this, returning users will still see the old shape. No check catches this yet.
-
 If the change covers a new kind of shape, add an example to the `cases` list in [`scripts/check-manifold.ts`](./scripts/check-manifold.ts).
 
 ## Pull requests
