@@ -43,7 +43,7 @@ They are all in [`src/lib/types.ts`](../src/lib/types.ts).
 | `src/components/viewer/` | The 3D preview |
 | `src/hooks/useBinGeometry.ts` | When to generate, what to reuse, and which results to ignore |
 | `src/workers/` | The background worker that runs the geometry code |
-| `src/lib/` | Logic that does not depend on the UI: cuts, printer fit, coordinates, caching |
+| `src/lib/` | Logic that does not depend on the UI: cuts, drawing walls, printer fit, coordinates |
 | `src/lib/geometry/` | The 3D modelling. Start at `gridfinity.ts`, which puts a bin together from `body.ts` and `cavity.ts` |
 | `src/lib/export/` | Naming and writing STL files |
 | `scripts/check-manifold.ts` | The printability check |

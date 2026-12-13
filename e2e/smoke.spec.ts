@@ -201,3 +201,45 @@ test('renders an L-shaped triangle soup in editor orientation and resets the orb
   await expect.poll(async () => (await readCanvasPixel(canvas, 0.5, 0.02))[0]).toBeLessThan(80);
   expect(errors).toEqual([]);
 });
+
+test('draws, edits, and deletes an internal wall and toggles an opening', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Walls' }).click();
+  const canvas = page.locator('.editor-svg--walls');
+  await expect(canvas).toBeVisible();
+
+  // Map millimetres in the design to screen pixels, as the editor does.
+  const toScreen = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    const view = await canvas.evaluate((svg) => {
+      const { width, height } = (svg as SVGSVGElement).viewBox.baseVal;
+      return { width, height };
+    });
+    const unit = (mm: number) => 8 + (mm / 42) * 40;
+    return { x: box.x + (unit(x) / view.width) * box.width, y: box.y + (unit(y) / view.height) * box.height };
+  };
+
+  const start = await toScreen(10, 21);
+  const end = await toScreen(74, 21);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByText('#1 · 64 mm')).toBeVisible();
+
+  const width = page.getByRole('textbox', { name: 'Width of wall 1' });
+  await width.fill('3');
+  await expect(width).toHaveValue('3');
+
+  await page.getByText('#1 · 64 mm').click();
+  await page.keyboard.press('Delete');
+  await expect(page.getByText(/#1 ·/)).toHaveCount(0);
+
+  // The top edge of cell 0,0. A horizontal line has no height, so click its position.
+  const edge = await toScreen(21, 0);
+  const openings = page.locator('.editor-svg--walls .edge-line--open');
+  await page.mouse.click(edge.x, edge.y);
+  await expect(openings).toHaveCount(1);
+  await page.getByRole('button', { name: 'Reset selected bin walls' }).click();
+  await expect(openings).toHaveCount(0);
+});
