@@ -9,17 +9,15 @@ flowchart TD
   Editors["Editor panels"] -->|edit| Store["Store: the current Design"]
   Store --> Hook["useBinGeometry"]
   Hook --> Params["buildBinParameters: one request per bin"]
-  Params --> Cache{"Built before?"}
-  Cache -->|yes| Bins["Finished bins: lists of triangles"]
-  Cache -->|no| Worker["Web worker: generateGeometry"]
-  Worker --> Bins
+  Params --> Worker["Web worker: generateGeometry"]
+  Worker --> Bins["Finished bins: lists of triangles"]
   Bins --> Viewer["BabylonViewer: 3D preview"]
   Bins --> Export["ExportMenu: STL files"]
 ```
 
 1. **Edit.** The panels change the `Design` in the store by calling its commands, such as `paintCell` or `addWall`.
 2. **Translate.** `buildBinParameters` turns the design into one self-contained request per bin. It converts heights to millimetres, splits the bin's cells into parts along its cuts, and flips the Y axis ([why](./geometry.md#coordinates)).
-3. **Build.** `useBinGeometry` looks for each bin in the cache and sends the missing ones to background workers. [How a bin is built](./geometry.md) covers what happens there.
+3. **Build.** `useBinGeometry` sends the requests to a background worker, so the page stays responsive. A typical bin takes 10–100 ms. [How a bin is built](./geometry.md) covers what happens there.
 4. **Show and export.** The preview and the STL files use the same triangles. The preview also leaves a small gap between the parts of a cut bin, which never reaches the STL.
 
 ## The main types
@@ -61,8 +59,8 @@ Styling comes from the [Mantine](https://mantine.dev/) theme in `src/theme.ts`. 
 
 **The geometry code does not check its input.** The controls are expected to allow only valid values. For example, lowering the height also lowers the fillet radius if it no longer fits. If you add a control, limit its range there.
 
-**Old results are ignored, not cancelled.** A worker cannot be interrupted while building. Instead, every edit increases a revision number, and `useBinGeometry` discards any result with an older one. It also waits for a paint stroke to finish before building.
+**Edits can arrive faster than bins are built.** The worker can't be interrupted, so while it's busy, only the newest edit waits for its turn and older ones are dropped. Every edit also increases a revision number, and `useBinGeometry` ignores any result that isn't for the latest one. It also waits for a paint stroke to finish before building.
 
-**The cache is only a speed-up.** Finished bins are kept in the browser's IndexedDB, up to about 100 MB, with the least recently used removed first. Any cache failure just means the bin is built again. The cache key covers everything that affects the shape, but not changes to the code, so [those need a version bump](../CONTRIBUTING.md#if-you-change-the-generated-shape).
+**Nothing is saved between visits.** Bins are rebuilt on every change and every page load. Earlier versions kept them in the browser's IndexedDB, and `src/main.tsx` deletes that old data.
 
 **The preview gets a design along with its bins.** It is the design those bins were built from, which may be slightly behind the one being edited.
