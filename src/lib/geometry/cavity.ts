@@ -93,18 +93,158 @@ function fanBetween(
   return null;
 }
 
+/** A line from a point on the cavity wall to a point on the seed, which a quarter circle will follow. */
+interface Fiber {
+  /** Index of the wall vertex. */
+  wall: number;
+  seed: [number, number];
+}
+
 /**
- * One cavity region as a single closed mesh: the floor fillet as latitude
- * rings interpolated along nearest-point projection fibers between the
- * region and its wall polygon, straight walls above, and triangulated caps.
- * Every wall vertex lies exactly the fillet radius from the region and
- * projection fibers never cross, so the ring interpolation q + (w − q)·sin φ
- * traces the exact spherical sweep surface, with sphere corners emerging
- * where fibers fan around a region vertex. A single mesh has no seams, so
- * the final subtract meets it transversally everywhere — no boolean chatter
- * and no floor terraces. Returns null when a wall vertex projects
- * discontinuously (a waist narrower than the sweep diameter); the caller
- * falls back to the Minkowski sweep for that region.
+ * Pair each vertex of one wall contour with its nearest seed point. Where
+ * neighbouring vertices pair with seed points far apart, either add a fan
+ * of extra fibers around one wall vertex, or return null for a gap
+ * narrower than the ball, which only the slow method can build.
+ */
+function fibersFor(contour: Polygon, seedPolygons: Polygon[], radius: number): Fiber[] | null {
+  const projections = contour.map(([x, y]) => nearestOnContours(seedPolygons, x, y));
+  const fibers: Fiber[] = [];
+  for (let index = 0; index < contour.length; index++) {
+    const next = (index + 1) % contour.length;
+    fibers.push({ wall: index, seed: projections[index].point });
+    const wallStep = Math.hypot(
+      contour[next][0] - contour[index][0],
+      contour[next][1] - contour[index][1],
+    );
+    const seedStep = Math.hypot(
+      projections[next].point[0] - projections[index].point[0],
+      projections[next].point[1] - projections[index].point[1],
+    );
+    // Concave trims stretch and skip projections by a few chord lengths.
+    // A bigger jump is either a fan around one wall vertex, or a gap
+    // narrower than the ball, which stitching would bridge.
+    if (seedStep > 2.5 * wallStep + radius / 2) {
+      const fan = fanBetween(
+        seedPolygons, contour, index, next, projections[index], projections[next], radius,
+      );
+      if (!fan) return null;
+      for (const point of fan.points) fibers.push({ wall: fan.pivot, seed: point });
+    }
+  }
+  return fibers;
+}
+
+/** Collects the vertices and triangles of a mesh. */
+function meshBuilder() {
+  const vertices: number[] = [];
+  const triangles: number[] = [];
+  return {
+    vertices,
+    triangles,
+    addVertex(x: number, y: number, z: number): number {
+      vertices.push(x, y, z);
+      return vertices.length / 3 - 1;
+    },
+    /** Add a triangle, skipping it if two of its corners are the same vertex. */
+    addTriangle(a: number, b: number, c: number) {
+      if (a !== b && b !== c && a !== c) triangles.push(a, b, c);
+    },
+    pointOf(vertex: number): [number, number] {
+      return [vertices[vertex * 3], vertices[vertex * 3 + 1]];
+    },
+  };
+}
+type MeshBuilder = ReturnType<typeof meshBuilder>;
+
+/**
+ * Add the fillet and straight wall for one wall contour, and return the
+ * vertices of its floor and top outlines.
+ *
+ * Each fiber gets FILLET_RINGS + 1 vertices, from the seed point on the
+ * floor (latitude 0) up to the wall point (the top latitude), placed at
+ * q + (w − q)·sin φ for seed point q and wall point w, and then one more at
+ * the top of the cavity. Fibers that meet at one point share its vertex:
+ * on the floor where several reach one seed vertex (a corner of the bin),
+ * and at the top latitude where several leave one wall vertex (a fan around
+ * a divider end). Sharing indices, rather than placing vertices at the same
+ * coordinates, keeps the mesh closed.
+ */
+function addSweptWall(
+  mesh: MeshBuilder,
+  contour: Polygon,
+  fibers: Fiber[],
+  radius: number,
+  floorZ: number,
+  topZ: number,
+): { floor: number[]; top: number[] } {
+  const upperZ = floorZ + radius;
+  // rings[k][f]: the vertex at latitude k on fiber f.
+  const rings: number[][] = [];
+  const floorVertices = new Map<string, number>();
+  const wallVertices = new Map<number, number>();
+  const shared = <K>(map: Map<K, number>, key: K, x: number, y: number, z: number) => {
+    let vertex = map.get(key);
+    if (vertex === undefined) {
+      vertex = mesh.addVertex(x, y, z);
+      map.set(key, vertex);
+    }
+    return vertex;
+  };
+  for (let k = 0; k <= FILLET_RINGS; k++) {
+    const phi = (k * Math.PI) / (2 * FILLET_RINGS);
+    const scale = Math.sin(phi);
+    const z = upperZ - radius * Math.cos(phi);
+    rings.push(fibers.map(({ wall, seed: [qx, qy] }) => {
+      const [x, y] = contour[wall];
+      if (k === FILLET_RINGS) return shared(wallVertices, wall, x, y, z);
+      const vx = qx + (x - qx) * scale;
+      const vy = qy + (y - qy) * scale;
+      if (k === 0) return shared(floorVertices, `${vx},${vy}`, vx, vy, z);
+      return mesh.addVertex(vx, vy, z);
+    }));
+  }
+  const top = contour.map(([x, y]) => mesh.addVertex(x, y, topZ));
+
+  // Join each fiber to the next with a strip of triangles up the fillet,
+  // then a quad up the straight wall to the top.
+  for (let fiber = 0; fiber < fibers.length; fiber++) {
+    const next = (fiber + 1) % fibers.length;
+    for (let k = 0; k < FILLET_RINGS; k++) {
+      mesh.addTriangle(rings[k][fiber], rings[k][next], rings[k + 1][next]);
+      mesh.addTriangle(rings[k][fiber], rings[k + 1][next], rings[k + 1][fiber]);
+    }
+    const topHere = top[fibers[fiber].wall];
+    const topNext = top[fibers[next].wall];
+    mesh.addTriangle(rings[FILLET_RINGS][fiber], rings[FILLET_RINGS][next], topNext);
+    mesh.addTriangle(rings[FILLET_RINGS][fiber], topNext, topHere);
+  }
+
+  // The floor outline is ring 0, without the repeats where fibers share a vertex.
+  const floor: number[] = [];
+  for (const vertex of rings[0]) {
+    if (floor[floor.length - 1] !== vertex) floor.push(vertex);
+  }
+  while (floor.length > 1 && floor[0] === floor[floor.length - 1]) floor.pop();
+  return { floor, top };
+}
+
+/** Fill flat outlines with triangles, facing up or down. */
+function addCaps(wasm: ManifoldToplevel, mesh: MeshBuilder, outlines: number[][], upward: boolean) {
+  if (outlines.length === 0) return;
+  const vertices = outlines.flat();
+  const polygons = outlines.map((outline) => outline.map(mesh.pointOf));
+  for (const [a, b, c] of wasm.triangulate(polygons)) {
+    if (upward) mesh.addTriangle(vertices[a], vertices[b], vertices[c]);
+    else mesh.addTriangle(vertices[c], vertices[b], vertices[a]);
+  }
+}
+
+/**
+ * Build one cavity region as a single closed mesh: the rounded fillet
+ * along fibers between the seed and the wall, straight walls above it, and
+ * flat caps. A single mesh has no seams, so subtracting it from the bin
+ * leaves no floor terraces. Returns null for a gap narrower than the ball;
+ * the caller then uses the slow Minkowski sum for this region.
  */
 function sweptRegionMesh(
   wasm: ManifoldToplevel,
@@ -113,142 +253,32 @@ function sweptRegionMesh(
   floorZ: number,
   topZ: number,
 ): Manifold | null {
-  const upperZ = floorZ + radius;
   const seedPolygons = region.toPolygons();
   const rawWall = region.offset(radius, 'Round', 2, FILLET_SEGMENTS);
   const wall = rawWall.simplify();
   rawWall.delete();
-  const wallPolygons = wall.toPolygons();
+  const contours = wall.toPolygons().filter((contour) => contour.length >= 3);
   wall.delete();
 
-  const vertices: number[] = [];
-  const addVertex = (x: number, y: number, z: number): number => {
-    vertices.push(x, y, z);
-    return vertices.length / 3 - 1;
-  };
-  const triangles: number[] = [];
-  const emit = (a: number, b: number, c: number) => {
-    if (a !== b && b !== c && a !== c) triangles.push(a, b, c);
-  };
+  const fibers = contours.map((contour) => fibersFor(contour, seedPolygons, radius));
+  if (fibers.some((contourFibers) => contourFibers === null)) return null;
 
-  const floorPolygons: Polygon[] = [];
-  const floorIndices: number[][] = [];
-  const topPolygons: Polygon[] = [];
-  const topIndices: number[][] = [];
-
-  for (const contour of wallPolygons) {
-    if (contour.length < 3) continue;
-    const projections = contour.map(([x, y]) => nearestOnContours(seedPolygons, x, y));
-    // Each fiber joins a wall vertex to a seed point. Usually there is one
-    // per wall vertex; a fan adds several for one wall vertex.
-    const fibers: { wall: number; seed: [number, number] }[] = [];
-    for (let index = 0; index < contour.length; index++) {
-      const next = (index + 1) % contour.length;
-      fibers.push({ wall: index, seed: projections[index].point });
-      const wallStep = Math.hypot(
-        contour[next][0] - contour[index][0],
-        contour[next][1] - contour[index][1],
-      );
-      const seedStep = Math.hypot(
-        projections[next].point[0] - projections[index].point[0],
-        projections[next].point[1] - projections[index].point[1],
-      );
-      // Concave trims stretch and skip projections by a few chord lengths.
-      // A bigger jump is either a fan around one wall vertex, which gets
-      // extra fibers, or a waist narrower than the sweep diameter, which
-      // stitching would bridge.
-      if (seedStep > 2.5 * wallStep + radius / 2) {
-        const fan = fanBetween(
-          seedPolygons, contour, index, next, projections[index], projections[next], radius,
-        );
-        if (!fan) return null;
-        for (const point of fan.points) fibers.push({ wall: fan.pivot, seed: point });
-      }
-    }
-
-    // rings[k][f]: vertex at latitude k on fiber f. Fibers that meet at one
-    // point share its vertex, closing fans by index instead of by
-    // coincident vertices: on ring 0 where several fibers reach one seed
-    // vertex (a corner of the bin), and on the top ring where several leave
-    // one wall vertex (a fan around a divider end).
-    const rings: number[][] = [];
-    const floorKeys = new Map<string, number>();
-    const wallRing = new Map<number, number>();
-    for (let k = 0; k <= FILLET_RINGS; k++) {
-      const phi = (k * Math.PI) / (2 * FILLET_RINGS);
-      const scale = Math.sin(phi);
-      const z = upperZ - radius * Math.cos(phi);
-      rings.push(fibers.map(({ wall: wallIndex, seed: [qx, qy] }) => {
-        const [x, y] = contour[wallIndex];
-        if (k === FILLET_RINGS) {
-          let existing = wallRing.get(wallIndex);
-          if (existing === undefined) {
-            existing = addVertex(x, y, z);
-            wallRing.set(wallIndex, existing);
-          }
-          return existing;
-        }
-        const vx = qx + (x - qx) * scale;
-        const vy = qy + (y - qy) * scale;
-        if (k > 0) return addVertex(vx, vy, z);
-        const key = `${vx},${vy}`;
-        let existing = floorKeys.get(key);
-        if (existing === undefined) {
-          existing = addVertex(vx, vy, z);
-          floorKeys.set(key, existing);
-        }
-        return existing;
-      }));
-    }
-    const top = contour.map(([x, y]) => addVertex(x, y, topZ));
-
-    for (let fiber = 0; fiber < fibers.length; fiber++) {
-      const next = (fiber + 1) % fibers.length;
-      for (let k = 0; k < FILLET_RINGS; k++) {
-        emit(rings[k][fiber], rings[k][next], rings[k + 1][next]);
-        emit(rings[k][fiber], rings[k + 1][next], rings[k + 1][fiber]);
-      }
-      const topHere = top[fibers[fiber].wall];
-      const topNext = top[fibers[next].wall];
-      emit(rings[FILLET_RINGS][fiber], rings[FILLET_RINGS][next], topNext);
-      emit(rings[FILLET_RINGS][fiber], topNext, topHere);
-    }
-
-    const floorContour: number[] = [];
-    for (const ringIndex of rings[0]) {
-      if (floorContour[floorContour.length - 1] !== ringIndex) floorContour.push(ringIndex);
-    }
-    while (floorContour.length > 1 && floorContour[0] === floorContour[floorContour.length - 1]) {
-      floorContour.pop();
-    }
-    if (floorContour.length >= 3) {
-      floorPolygons.push(floorContour.map((v) =>
-        [vertices[v * 3], vertices[v * 3 + 1]] as [number, number]));
-      floorIndices.push(floorContour);
-    }
-    topPolygons.push(contour);
-    topIndices.push(top);
-  }
-
-  for (const [polygons, indices, upward] of [
-    [floorPolygons, floorIndices, false],
-    [topPolygons, topIndices, true],
-  ] as const) {
-    if (polygons.length === 0) continue;
-    const flat = indices.flat();
-    for (const triangle of wasm.triangulate(polygons)) {
-      const [a, b, c] = [flat[triangle[0]], flat[triangle[1]], flat[triangle[2]]];
-      if (upward) emit(a, b, c);
-      else emit(c, b, a);
-    }
-  }
-
-  const mesh = new wasm.Mesh({
-    numProp: 3,
-    vertProperties: new Float32Array(vertices),
-    triVerts: new Uint32Array(triangles),
+  const mesh = meshBuilder();
+  const floors: number[][] = [];
+  const tops: number[][] = [];
+  contours.forEach((contour, index) => {
+    const { floor, top } = addSweptWall(mesh, contour, fibers[index]!, radius, floorZ, topZ);
+    if (floor.length >= 3) floors.push(floor);
+    tops.push(top);
   });
-  const solid = new wasm.Manifold(mesh);
+  addCaps(wasm, mesh, floors, false);
+  addCaps(wasm, mesh, tops, true);
+
+  const solid = new wasm.Manifold(new wasm.Mesh({
+    numProp: 3,
+    vertProperties: new Float32Array(mesh.vertices),
+    triVerts: new Uint32Array(mesh.triangles),
+  }));
   if (solid.numVert() === 0) {
     solid.delete();
     return null;
