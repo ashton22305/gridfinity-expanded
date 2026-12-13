@@ -213,3 +213,39 @@ export function addCutsUntilFit(
   }
   return cuts;
 }
+
+function isVertical(cut: Cut): boolean {
+  return cut.start.x === cut.end.x;
+}
+
+function distanceBetweenCentres(a: Cut, b: Cut): number {
+  return Math.hypot(
+    (a.start.x + a.end.x - b.start.x - b.end.x) / 2,
+    (a.start.y + a.end.y - b.start.y - b.end.y) / 2,
+  );
+}
+
+/**
+ * Move one cut to the next available line in `direction`, keeping its
+ * orientation. A cut that only covers part of a line first snaps to the
+ * nearest full line. Returns `cuts` itself when the cut can't move.
+ */
+export function moveCut(cells: Cell[], cuts: Cut[], index: number, direction: -1 | 1): Cut[] {
+  const current = cuts[index];
+  if (!current) return cuts;
+  const lines = availableCuts(cells).filter((cut) => isVertical(cut) === isVertical(current));
+  if (lines.length === 0) return cuts;
+
+  let from = lines.findIndex((cut) => cutKey(cut) === cutKey(current));
+  if (from < 0) {
+    from = 0;
+    lines.forEach((cut, lineIndex) => {
+      if (distanceBetweenCentres(cut, current) < distanceBetweenCentres(lines[from], current)) {
+        from = lineIndex;
+      }
+    });
+  }
+  const to = Math.max(0, Math.min(lines.length - 1, from + direction));
+  if (to === from) return cuts;
+  return sortCuts([...cuts.filter((_, cutIndex) => cutIndex !== index), lines[to]]);
+}

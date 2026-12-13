@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { availableCuts, cutKey, partitionCells, sortCuts, toggleCut } from './lib/cuts';
+import { cutsForPrinter, checkBedFit, PRINTER_PROFILES } from './lib/printers';
+import { moveCut, partitionCells, toggleCut } from './lib/cuts';
 import { cellKey, classifyEdge, edgeKey, perimeterEdges, sortEdges } from './lib/edges';
 import { DESIGN_DEFAULTS } from './lib/gridfinitySpec';
-import { PRINTER_PROFILES, checkBedFit, cutsForPrinter } from './lib/printers';
 import type {
   BinDesign,
   Cell,
@@ -14,40 +14,24 @@ import type {
   Wall,
 } from './lib/types';
 
-const DEFAULT_PRINTER = PRINTER_PROFILES.find(
-  (printer) => printer.name === DESIGN_DEFAULTS.printerName,
-)!;
-
 export const PANEL_MIN_WIDTH = 220;
 export const PANEL_MAX_WIDTH = 900;
 export const MAX_GRID = 40;
 
 export type PanelSide = 'sidebar' | 'settings';
 
-const DEFAULT_PANEL_WIDTHS: Record<PanelSide, number> = {
-  sidebar: 360,
-  settings: 300,
-};
+const DEFAULT_PRINTER = PRINTER_PROFILES.find(
+  (printer) => printer.name === DESIGN_DEFAULTS.printerName,
+)!;
 
-function sortCells(cells: Cell[]): Cell[] {
-  return [...cells].sort((a, b) => a.y - b.y || a.x - b.x);
-}
+// Helpers for editing a design. Each returns a new object and leaves its
+// input unchanged, as React and Zustand expect.
 
 function emptyBin(id: string): BinDesign {
   return { id, cells: [], openings: [], walls: [], cuts: [] };
 }
 
-function resetForShape(bin: BinDesign, cells: Cell[], printer: PrinterSettings): BinDesign {
-  const sorted = sortCells(cells);
-  return {
-    ...bin,
-    cells: sorted,
-    openings: [],
-    walls: [],
-    cuts: cutsForPrinter(sorted, printer),
-  };
-}
-
+/** The first `bin-N` id not already in use. */
 function nextBinId(bins: BinDesign[]): string {
   const ids = new Set(bins.map((bin) => bin.id));
   let index = 1;
@@ -55,25 +39,37 @@ function nextBinId(bins: BinDesign[]): string {
   return `bin-${index}`;
 }
 
-function isEdgeConnected(cell: Cell, cells: Cell[]): boolean {
-  return cells.some((value) =>
-    Math.abs(value.x - cell.x) + Math.abs(value.y - cell.y) === 1);
+function sharesAnEdge(cell: Cell, cells: Cell[]): boolean {
+  return cells.some((other) => Math.abs(other.x - cell.x) + Math.abs(other.y - cell.y) === 1);
 }
 
-function cutOrientation(cut: Cut): 'h' | 'v' {
-  return cut.start.x === cut.end.x ? 'v' : 'h';
+/**
+ * Give a bin new cells. Its openings, walls, and cuts were drawn for the old
+ * shape, so they are cleared, and the cuts the printer needs are added back.
+ */
+function withCells(bin: BinDesign, cells: Cell[], printer: PrinterSettings): BinDesign {
+  const sorted = [...cells].sort((a, b) => a.y - b.y || a.x - b.x);
+  return { ...bin, cells: sorted, openings: [], walls: [], cuts: cutsForPrinter(sorted, printer) };
 }
 
-function cutCenter(cut: Cut): { x: number; y: number } {
-  return {
-    x: (cut.start.x + cut.end.x) / 2,
-    y: (cut.start.y + cut.end.y) / 2,
-  };
+function withoutCell(cells: Cell[], cell: Cell): Cell[] {
+  return cells.filter((other) => cellKey(other) !== cellKey(cell));
 }
 
-function binPartsFit(bin: BinDesign, printer: PrinterSettings): boolean {
-  return partitionCells(bin.cells, bin.cuts)
-    .every((part) => checkBedFit(part.cells, printer).fits);
+function updateBins(design: Design, update: (bin: BinDesign) => BinDesign): Design {
+  return { ...design, bins: design.bins.map(update) };
+}
+
+function updateBin(design: Design, id: string, update: (bin: BinDesign) => BinDesign): Design {
+  return updateBins(design, (bin) => (bin.id === id ? update(bin) : bin));
+}
+
+function isPerimeterEdge(bin: BinDesign, edge: Edge): boolean {
+  return classifyEdge(new Set(bin.cells.map(cellKey)), edge) === 'perimeter';
+}
+
+function partsFitPrinter(bin: BinDesign, printer: PrinterSettings): boolean {
+  return partitionCells(bin.cells, bin.cuts).every((part) => checkBedFit(part.cells, printer).fits);
 }
 
 const initialCells: Cell[] = [
@@ -84,11 +80,7 @@ const initialCells: Cell[] = [
 ];
 
 export const DEFAULT_DESIGN: Design = {
-  bins: [{
-    ...emptyBin('bin-1'),
-    cells: initialCells,
-    cuts: cutsForPrinter(initialCells, DEFAULT_PRINTER),
-  }],
+  bins: [withCells(emptyBin('bin-1'), initialCells, DEFAULT_PRINTER)],
   heightUnits: DESIGN_DEFAULTS.heightUnits,
   perimeterThickness: DESIGN_DEFAULTS.perimeterThickness,
   filletRadius: DESIGN_DEFAULTS.filletRadius,
@@ -96,6 +88,7 @@ export const DEFAULT_DESIGN: Design = {
   printer: { ...DEFAULT_PRINTER },
 };
 
+/** The smallest grid that still shows every cell, and never below 4 × 4. */
 export function minGridSize(cells: Cell[]): { cols: number; rows: number } {
   return {
     cols: Math.max(4, ...cells.map((cell) => cell.x + 1)),
@@ -103,13 +96,16 @@ export function minGridSize(cells: Cell[]): { cols: number; rows: number } {
   };
 }
 
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
 interface AppState {
   design: Design;
+  /** The bin the editors act on. It may not exist yet: see `startNewBin`. */
   selectedBinId: string;
   gridCols: number;
   gridRows: number;
   panelWidths: Record<PanelSide, number>;
-  /** True while a spatial edit gesture is held; generation waits for release. */
+  /** True while a paint stroke is held; generation waits for release. */
   gestureActive: boolean;
   setGestureActive: (active: boolean) => void;
   selectBin: (id: string) => void;
@@ -121,7 +117,6 @@ interface AppState {
   setFilletRadius: (filletRadius: number) => void;
   setFasteners: (patch: Partial<FastenerSettings>) => void;
   setPrinter: (printer: PrinterSettings) => void;
-  setOpeningState: (edges: Edge[], open: boolean) => void;
   toggleOpening: (edge: Edge) => void;
   resetSelectedWalls: () => void;
   addWall: (wall: Wall) => void;
@@ -134,218 +129,151 @@ interface AppState {
   setPanelWidth: (panel: PanelSide, width: number) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
-  design: DEFAULT_DESIGN,
-  selectedBinId: DEFAULT_DESIGN.bins[0].id,
-  gridCols: 7,
-  gridRows: 7,
-  panelWidths: DEFAULT_PANEL_WIDTHS,
-  gestureActive: false,
+export const useAppStore = create<AppState>((set) => {
+  /** Replace the design using the current state. */
+  const editDesign = (edit: (state: AppState) => Design) =>
+    set((state) => ({ design: edit(state) }));
 
-  setGestureActive: (active) => set({ gestureActive: active }),
+  /** Update the selected bin's walls. */
+  const editSelectedWalls = (edit: (walls: Wall[]) => Wall[]) =>
+    editDesign(({ design, selectedBinId }) =>
+      updateBin(design, selectedBinId, (bin) => ({ ...bin, walls: edit(bin.walls) })));
 
-  selectBin: (id) => set({ selectedBinId: id }),
+  return {
+    design: DEFAULT_DESIGN,
+    selectedBinId: DEFAULT_DESIGN.bins[0].id,
+    gridCols: 7,
+    gridRows: 7,
+    panelWidths: { sidebar: 360, settings: 300 },
+    gestureActive: false,
 
-  startNewBin: () => set((state) => ({ selectedBinId: nextBinId(state.design.bins) })),
+    setGestureActive: (active) => set({ gestureActive: active }),
 
-  paintCell: (cell, targetBinId) => set((state) => {
-    const key = cellKey(cell);
-    const owner = state.design.bins.find((bin) => bin.cells.some((value) => cellKey(value) === key));
-    if (owner?.id === (targetBinId ?? state.selectedBinId)) return state;
+    selectBin: (id) => set({ selectedBinId: id }),
 
-    const selected = state.design.bins.find((bin) => bin.id === state.selectedBinId);
-    const targetId = targetBinId ?? (selected && !isEdgeConnected(cell, selected.cells)
-      ? nextBinId(state.design.bins)
-      : state.selectedBinId);
+    /** Select an id with no cells yet; the next cell painted creates the bin. */
+    startNewBin: () => set((state) => ({ selectedBinId: nextBinId(state.design.bins) })),
 
-    const bins = state.design.bins
-      .map((bin) => {
-        if (bin.id === owner?.id) {
-          return resetForShape(bin, bin.cells.filter((value) => cellKey(value) !== key), state.design.printer);
-        }
-        if (bin.id === targetId) {
-          return resetForShape(bin, [...bin.cells, cell], state.design.printer);
-        }
-        return bin;
-      })
-      .filter((bin) => bin.cells.length > 0);
-    if (!bins.some((bin) => bin.id === targetId)) {
-      bins.push(resetForShape(emptyBin(targetId), [cell], state.design.printer));
-    }
-    return { design: { ...state.design, bins }, selectedBinId: targetId };
-  }),
+    /**
+     * Paint a cell into a bin, taking it from any bin that had it. Without a
+     * `targetBinId`, the cell joins the selected bin if it shares an edge
+     * with it, and starts a new bin otherwise. A paint stroke passes its
+     * first bin as `targetBinId`, so the whole stroke stays in that bin.
+     */
+    paintCell: (cell, targetBinId) => set((state) => {
+      const { design, selectedBinId } = state;
+      const owner = design.bins.find((bin) => bin.cells.some((other) => cellKey(other) === cellKey(cell)));
+      if (owner && owner.id === (targetBinId ?? selectedBinId)) return state;
 
-  removeSelectedCell: (cell) => set((state) => {
-    const key = cellKey(cell);
-    const bins = state.design.bins
-      .map((bin) => bin.id === state.selectedBinId
-        ? resetForShape(bin, bin.cells.filter((value) => cellKey(value) !== key), state.design.printer)
-        : bin)
-      .filter((bin) => bin.cells.length > 0);
-    return { design: { ...state.design, bins } };
-  }),
+      const selected = design.bins.find((bin) => bin.id === selectedBinId);
+      const startsNewBin = !targetBinId && selected && !sharesAnEdge(cell, selected.cells);
+      const targetId = targetBinId ?? (startsNewBin ? nextBinId(design.bins) : selectedBinId);
 
-  setHeightUnits: (heightUnits) => set((state) => ({
-    design: { ...state.design, heightUnits },
-  })),
+      const bins = design.bins
+        .map((bin) => {
+          if (bin.id === owner?.id) return withCells(bin, withoutCell(bin.cells, cell), design.printer);
+          if (bin.id === targetId) return withCells(bin, [...bin.cells, cell], design.printer);
+          return bin;
+        })
+        .filter((bin) => bin.cells.length > 0);
+      if (!bins.some((bin) => bin.id === targetId)) {
+        bins.push(withCells(emptyBin(targetId), [cell], design.printer));
+      }
+      return { design: { ...design, bins }, selectedBinId: targetId };
+    }),
 
-  setPerimeterThickness: (perimeterThickness) => set((state) => ({
-    design: { ...state.design, perimeterThickness },
-  })),
+    /** Remove a cell from the selected bin, deleting the bin if it was the last. */
+    removeSelectedCell: (cell) => editDesign(({ design, selectedBinId }) => {
+      const updated = updateBin(design, selectedBinId, (bin) =>
+        withCells(bin, withoutCell(bin.cells, cell), design.printer));
+      return { ...updated, bins: updated.bins.filter((bin) => bin.cells.length > 0) };
+    }),
 
-  setFilletRadius: (filletRadius) => set((state) => ({
-    design: { ...state.design, filletRadius },
-  })),
+    setHeightUnits: (heightUnits) => editDesign(({ design }) => ({ ...design, heightUnits })),
 
-  setFasteners: (patch) => set((state) => ({
-    design: { ...state.design, fasteners: { ...state.design.fasteners, ...patch } },
-  })),
+    setPerimeterThickness: (perimeterThickness) =>
+      editDesign(({ design }) => ({ ...design, perimeterThickness })),
 
-  setPrinter: (printer) => set((state) => ({
-    design: {
-      ...state.design,
-      printer,
-      bins: state.design.bins.map((bin) => binPartsFit(bin, printer)
+    setFilletRadius: (filletRadius) => editDesign(({ design }) => ({ ...design, filletRadius })),
+
+    setFasteners: (patch) => editDesign(({ design }) => ({
+      ...design,
+      fasteners: { ...design.fasteners, ...patch },
+    })),
+
+    /** Change printer, adding cuts only to bins with a part that no longer fits. */
+    setPrinter: (printer) => editDesign(({ design }) => ({
+      ...updateBins(design, (bin) => (partsFitPrinter(bin, printer)
         ? bin
-        : { ...bin, cuts: cutsForPrinter(bin.cells, printer, bin.cuts) }),
-    },
-  })),
+        : { ...bin, cuts: cutsForPrinter(bin.cells, printer, bin.cuts) })),
+      printer,
+    })),
 
-  setOpeningState: (edges, open) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => {
-        const setOfCells = new Set(bin.cells.map(cellKey));
-        const relevant = edges.filter((edge) => classifyEdge(setOfCells, edge) === 'perimeter');
-        if (relevant.length === 0) return bin;
-        const relevantKeys = new Set(relevant.map(edgeKey));
-        const openings = open
-          ? sortEdges([...bin.openings.filter((edge) => !relevantKeys.has(edgeKey(edge))), ...relevant])
-          : bin.openings.filter((edge) => !relevantKeys.has(edgeKey(edge)));
-        return { ...bin, openings };
-      }),
-    },
-  })),
+    /**
+     * Open or close an edge on the outside of a bin. An edge between two bins
+     * is on both of their outsides, so it changes on both. It opens unless
+     * every bin it borders already has it open.
+     */
+    toggleOpening: (edge) => editDesign(({ design }) => {
+      const bordering = design.bins.filter((bin) => isPerimeterEdge(bin, edge));
+      const isOpen = (bin: BinDesign) => bin.openings.some((other) => edgeKey(other) === edgeKey(edge));
+      const open = bordering.some((bin) => !isOpen(bin));
+      return updateBins(design, (bin) => {
+        if (!bordering.includes(bin)) return bin;
+        const closed = bin.openings.filter((other) => edgeKey(other) !== edgeKey(edge));
+        return { ...bin, openings: open ? sortEdges([...closed, edge]) : closed };
+      });
+    }),
 
-  toggleOpening: (edge) => set((state) => {
-    const bordering = state.design.bins.filter((bin) =>
-      classifyEdge(new Set(bin.cells.map(cellKey)), edge) === 'perimeter');
-    const shouldOpen = bordering.some((bin) => !bin.openings.some((value) => edgeKey(value) === edgeKey(edge)));
-    return {
-      design: {
-        ...state.design,
-        bins: state.design.bins.map((bin) => {
-          if (!bordering.some((value) => value.id === bin.id)) return bin;
-          const without = bin.openings.filter((value) => edgeKey(value) !== edgeKey(edge));
-          return { ...bin, openings: shouldOpen ? sortEdges([...without, edge]) : without };
-        }),
+    /**
+     * Remove the selected bin's walls and close every opening on its outside,
+     * including openings it shares with a neighbouring bin.
+     */
+    resetSelectedWalls: () => editDesign(({ design, selectedBinId }) => {
+      const selected = design.bins.find((bin) => bin.id === selectedBinId);
+      if (!selected) return design;
+      const perimeter = new Set(perimeterEdges(selected.cells).map(edgeKey));
+      return updateBins(design, (bin) => ({
+        ...bin,
+        openings: bin.openings.filter((edge) => !perimeter.has(edgeKey(edge))),
+        walls: bin.id === selected.id ? [] : bin.walls,
+      }));
+    }),
+
+    addWall: (wall) => editSelectedWalls((walls) => [...walls, wall]),
+
+    updateWall: (index, patch) => editSelectedWalls((walls) =>
+      walls.map((wall, wallIndex) => (wallIndex === index ? { ...wall, ...patch } : wall))),
+
+    removeWall: (index) => editSelectedWalls((walls) =>
+      walls.filter((_, wallIndex) => wallIndex !== index)),
+
+    toggleCut: (binId, cut) => editDesign(({ design }) =>
+      updateBin(design, binId, (bin) => ({ ...bin, cuts: toggleCut(bin.cuts, cut) }))),
+
+    moveCut: (binId, index, direction) => editDesign(({ design }) =>
+      updateBin(design, binId, (bin) => {
+        const cuts = moveCut(bin.cells, bin.cuts, index, direction);
+        return cuts === bin.cuts ? bin : { ...bin, cuts };
+      })),
+
+    /** Replace a bin's cuts with only the ones its printer needs. */
+    resetCuts: (binId) => editDesign(({ design }) =>
+      updateBin(design, binId, (bin) => ({ ...bin, cuts: cutsForPrinter(bin.cells, design.printer) }))),
+
+    setGridSize: (cols, rows) => set((state) => {
+      const min = minGridSize(state.design.bins.flatMap((bin) => bin.cells));
+      return {
+        gridCols: clamp(Math.round(cols), min.cols, MAX_GRID),
+        gridRows: clamp(Math.round(rows), min.rows, MAX_GRID),
+      };
+    }),
+
+    setPanelWidth: (panel, width) => set((state) => ({
+      panelWidths: {
+        ...state.panelWidths,
+        [panel]: clamp(Math.round(width), PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
       },
-    };
-  }),
-
-  resetSelectedWalls: () => set((state) => {
-    const selected = state.design.bins.find((bin) => bin.id === state.selectedBinId);
-    if (!selected) return state;
-    const perimeterKeys = new Set(perimeterEdges(selected.cells).map(edgeKey));
-    return {
-      design: {
-        ...state.design,
-        bins: state.design.bins.map((bin) => ({
-          ...bin,
-          openings: bin.openings.filter((edge) => !perimeterKeys.has(edgeKey(edge))),
-          walls: bin.id === selected.id ? [] : bin.walls,
-        })),
-      },
-    };
-  }),
-
-  addWall: (wall) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => bin.id === state.selectedBinId
-        ? { ...bin, walls: [...bin.walls, wall] }
-        : bin),
-    },
-  })),
-
-  updateWall: (index, patch) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => bin.id === state.selectedBinId
-        ? { ...bin, walls: bin.walls.map((wall, wallIndex) =>
-          wallIndex === index ? { ...wall, ...patch } : wall) }
-        : bin),
-    },
-  })),
-
-  removeWall: (index) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => bin.id === state.selectedBinId
-        ? { ...bin, walls: bin.walls.filter((_, wallIndex) => wallIndex !== index) }
-        : bin),
-    },
-  })),
-
-  toggleCut: (binId, cut) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => bin.id === binId
-        ? { ...bin, cuts: toggleCut(bin.cuts, cut) }
-        : bin),
-    },
-  })),
-
-  moveCut: (binId, index, direction) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => {
-        if (bin.id !== binId || !bin.cuts[index]) return bin;
-        const current = bin.cuts[index];
-        const center = cutCenter(current);
-        const candidates = availableCuts(bin.cells)
-          .filter((cut) => cutOrientation(cut) === cutOrientation(current));
-        if (candidates.length === 0) return bin;
-        let candidateIndex = candidates.findIndex((cut) => cutKey(cut) === cutKey(current));
-        if (candidateIndex < 0) {
-          candidateIndex = candidates.reduce((best, cut, valueIndex) => {
-            const point = cutCenter(cut);
-            const bestPoint = cutCenter(candidates[best]);
-            return Math.hypot(point.x - center.x, point.y - center.y) <
-              Math.hypot(bestPoint.x - center.x, bestPoint.y - center.y)
-              ? valueIndex : best;
-          }, 0);
-        }
-        const nextIndex = Math.max(0, Math.min(candidates.length - 1, candidateIndex + direction));
-        if (nextIndex === candidateIndex) return bin;
-        const cuts = bin.cuts.filter((_, cutIndex) => cutIndex !== index);
-        return { ...bin, cuts: sortCuts([...cuts, candidates[nextIndex]]) };
-      }),
-    },
-  })),
-
-  resetCuts: (binId) => set((state) => ({
-    design: {
-      ...state.design,
-      bins: state.design.bins.map((bin) => bin.id === binId
-        ? { ...bin, cuts: cutsForPrinter(bin.cells, state.design.printer) }
-        : bin),
-    },
-  })),
-
-  setGridSize: (cols, rows) => set((state) => {
-    const cells = state.design.bins.flatMap((bin) => bin.cells);
-    const min = minGridSize(cells);
-    return {
-      gridCols: Math.min(MAX_GRID, Math.max(min.cols, Math.round(cols))),
-      gridRows: Math.min(MAX_GRID, Math.max(min.rows, Math.round(rows))),
-    };
-  }),
-
-  setPanelWidth: (panel, width) => set((state) => ({
-    panelWidths: {
-      ...state.panelWidths,
-      [panel]: Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, Math.round(width))),
-    },
-  })),
-}));
+    })),
+  };
+});
