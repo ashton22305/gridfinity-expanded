@@ -5,8 +5,8 @@ import { WallsTab } from './tabs/WallsTab';
 import { CutsTab } from './tabs/CutsTab';
 
 /**
- * The left sidebar's tabs: the spatial cell, wall, and cut editors.
- * Form-shaped parameter groups live in `SECTIONS` in SettingsPanel.tsx.
+ * The left panel's tabs: the editors you draw in. Settings you type or
+ * pick are in the right panel (SettingsPanel.tsx).
  */
 const TABS = {
   Shape: ShapeTab,

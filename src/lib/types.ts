@@ -111,11 +111,12 @@ export interface BedFitResult {
   rotated: boolean;
 }
 
+/** Sent to the geometry worker: the bins to build. */
 export interface GenerateGeometryRequest {
-  revision: number;
   bins: BinParameters[];
 }
 
+/** The worker's reply: the built bins, or `ok: false` if building threw. */
 export type GenerateGeometryResponse =
-  | { ok: true; revision: number; bins: Bin[] }
-  | { ok: false; revision: number; error: string };
+  | { ok: true; bins: Bin[] }
+  | { ok: false };
